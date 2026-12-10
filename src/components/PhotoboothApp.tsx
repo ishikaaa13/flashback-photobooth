@@ -11,7 +11,7 @@ type Slot = Photo | null;
 const COUNTS = [1, 2, 4] as const;
 const COUNTDOWNS = [3, 5, 10] as const;
 // ✏️ Change this to your name — it shows on the homepage sign.
-const OWNER_NAME = "Your Name";
+const OWNER_NAME = "Ishika Patel";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let photoId = 1;
 let stickerId = 1;
