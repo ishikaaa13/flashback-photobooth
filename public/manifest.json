@@ -1,0 +1,10 @@
+{
+  "name": "FLASHBACK Photobooth",
+  "short_name": "FLASHBACK",
+  "description": "Little moments, forever captured.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbf6f1",
+  "theme_color": "#fbf6f1",
+  "icons": []
+}
