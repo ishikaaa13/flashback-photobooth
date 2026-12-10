@@ -824,7 +824,6 @@ export default function PhotoboothApp() {
                 <i className="pin" aria-hidden="true" />
                 <p className="sign-title">take a little picture <HeartIcon size={13} /></p>
                 <span className="sign-rule" aria-hidden="true"><Sparkle size={9} /></span>
-                <p className="sign-name">made by <b>{OWNER_NAME}</b></p>
                 {visits !== null && <p className="sign-visits"><Sparkle size={8} /> {visits.toLocaleString("en-IN")} {visits === 1 ? "visitor" : "visitors"} so far</p>}
               </div>
               <div className="booth">
@@ -1134,3 +1133,6 @@ export default function PhotoboothApp() {
     </main>
   );
 }
+<footer className="site-credit">
+  made with love, Ishika ♡
+</footer>
