@@ -6,6 +6,8 @@ import { FILTERS, PHOTO_H, PHOTO_W, STICKERS, THEMES, composeStrip, coverCanvas,
 import { DuoConnection, type DuoMessage, type DuoStatus } from "@/lib/duo";
 import { CROP_MAX_ZOOM, clamp, cropLayout, defaultCrop, normalizeCrop, renderCrop, type CropState } from "@/lib/crop";
 import { playShutter, playTick } from "@/lib/sound";
+import { FeedbackBanner, FeedbackModal, FeedbackNudge } from "@/components/Feedback";
+import "@/app/extras.css";
 
 type Photo = { url: string; id: number };
 type Slot = Photo | null;
@@ -111,6 +113,9 @@ export default function PhotoboothApp() {
   const [reveal, setReveal] = useState<"print" | "swap">("print");
   const [swapKey, setSwapKey] = useState(0);
   const [downloading, setDownloading] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [nudge, setNudge] = useState(false);
+  const nudgeDone = useRef(false); // the nudge shows at most once, and never after feedback was sent
   const [theme, setTheme] = useState<ThemeName>("Cream");
   const [stickers, setStickers] = useState<Sticker[]>([]);
   const [selSticker, setSelSticker] = useState<number | null>(null);
@@ -832,6 +837,7 @@ export default function PhotoboothApp() {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
+      if (!nudgeDone.current) { nudgeDone.current = true; setNudge(true); }
     } catch {
       setMessage("Sorry, the strip couldn't be saved. Please try again.");
     }
@@ -888,7 +894,6 @@ export default function PhotoboothApp() {
               <div className="wall-sign">
                 <i className="pin" aria-hidden="true" />
                 <p className="sign-title">take a little picture <HeartIcon size={13} /></p>
-                <span className="sign-rule" aria-hidden="true"><Sparkle size={9} /></span>
                 {visits !== null && <p className="sign-visits"><Sparkle size={8} /> {visits.toLocaleString("en-IN")} {visits === 1 ? "visitor" : "visitors"} so far</p>}
               </div>
               <div className="booth">
@@ -918,6 +923,8 @@ export default function PhotoboothApp() {
             <Heart size={18} strokeWidth={1.2} />
             <p>Your pictures stay on your device. <strong>We don't upload or keep them.</strong></p>
           </section>
+
+          <FeedbackBanner onOpen={() => setFeedbackOpen(true)} />
         </>
       )}
 
@@ -1236,6 +1243,7 @@ export default function PhotoboothApp() {
               <button className="secondary-button full" onClick={retakeAll}><RefreshCw size={15} /> RETAKE THE WHOLE STRIP</button>
               <button className="text-button" onClick={goHome}>{isDuo ? "LEAVE ROOM AND GO HOME" : "FINISH AND RETURN HOME"}</button>
               {message && <p className="notice" role="status">{message}</p>}
+              {nudge && <FeedbackNudge onOpen={() => setFeedbackOpen(true)} onDismiss={() => setNudge(false)} />}
               <p className="privacy-small"><Check size={13} /> Your photos are not stored online.</p>
             </div>
           </div>
@@ -1245,8 +1253,10 @@ export default function PhotoboothApp() {
       <footer className="footer">
         <a className="wordmark" href="#" onClick={(e) => { e.preventDefault(); goHome(); }}>FLASHBACK<span>✳</span></a>
         <p>MADE FOR THE MOMENTS YOU WANT TO KEEP.</p>
-        <span>© FLASHBACK</span>
+        <span className="footer-love">MADE WITH LOVE, ISHIKA ♡</span>
       </footer>
+
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} onSent={() => { nudgeDone.current = true; setNudge(false); }} />
     </main>
   );
 }
