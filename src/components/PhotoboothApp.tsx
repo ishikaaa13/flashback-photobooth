@@ -4,18 +4,17 @@ import { useEffect, useRef, useState } from "react";
 import { Aperture, ArrowLeft, ArrowRight, Camera, Check, Copy, Download, Heart, ImagePlus, Minus, Plus, RefreshCw, RotateCcw, RotateCw, Sparkles, Trash2, Users, Volume2, VolumeX, X } from "lucide-react";
 import { FILTERS, PHOTO_H, PHOTO_W, STICKERS, THEMES, composeStrip, coverCanvas, loadImage, renderPhoto, stripLayout, type FilterName, type Sticker, type StickerKind, type ThemeName } from "@/lib/photostrip";
 import { DuoConnection, type DuoMessage, type DuoStatus } from "@/lib/duo";
+import { CROP_MAX_ZOOM, clamp, cropLayout, defaultCrop, normalizeCrop, renderCrop, type CropState } from "@/lib/crop";
 import { playShutter, playTick } from "@/lib/sound";
 
 type Photo = { url: string; id: number };
 type Slot = Photo | null;
+type CropJob = { items: { img: HTMLImageElement }[]; index: number; results: string[] };
 const COUNTS = [1, 2, 4] as const;
 const COUNTDOWNS = [3, 5, 10] as const;
-// ✏️ Change this to your name — it shows on the homepage sign.
-const OWNER_NAME = "Ishika Patel";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let photoId = 1;
 let stickerId = 1;
-const clamp = (n: number, a: number, b: number) => Math.min(b, Math.max(a, n));
 
 /* ---------- small illustrated pieces ---------- */
 function Sparkle({ className = "", size = 18 }: { className?: string; size?: number }) {
@@ -124,11 +123,16 @@ export default function PhotoboothApp() {
   const [roomModal, setRoomModal] = useState(false);
   const [joinInput, setJoinInput] = useState("");
   const [copied, setCopied] = useState(false);
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [cropJob, setCropJob] = useState<CropJob | null>(null);
+  const [crop, setCrop] = useState<CropState>(defaultCrop);
   const [remoteTick, setRemoteTick] = useState(0);
   const isDuo = mode === "duo";
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const cropFrameRef = useRef<HTMLDivElement>(null);
+  const cropDragRef = useRef<{ x: number; y: number; cx: number; cy: number } | null>(null);
   const runRef = useRef(0);
   const [visits, setVisits] = useState<number | null>(null);
   const cabinRef = useRef<HTMLDivElement>(null);
@@ -164,6 +168,17 @@ export default function PhotoboothApp() {
       .catch(() => {});
     return () => { alive = false; };
   }, []);
+
+  // QR code for the invite link (generated in the browser, nothing is sent anywhere)
+  useEffect(() => {
+    if (!duoCode || duoRole !== "host") { setQrUrl(null); return; }
+    let alive = true;
+    import("qrcode")
+      .then((QR) => QR.toDataURL(`${window.location.origin}/?room=${duoCode}`, { margin: 1, width: 360, color: { dark: "#493631", light: "#fffdfa" } }))
+      .then((u) => { if (alive) setQrUrl(u); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [duoCode, duoRole]);
 
   // opened from an invite link like  /?room=ABCDE
   useEffect(() => {
@@ -654,28 +669,78 @@ export default function PhotoboothApp() {
     if (!ok) setPermissionIntro(true);
   }
 
-  /* ---------- upload fallback ---------- */
+  /* ---------- upload fallback (with manual crop) ---------- */
   async function uploadPhotos(files: FileList | null) {
     if (!files || !files.length) return;
     const chosen = Array.from(files).slice(0, photoCount);
-    const items: Slot[] = emptySlots(photoCount);
-    for (let i = 0; i < chosen.length; i++) {
-      const dataUrl = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(chosen[i]);
-      });
-      const img = await loadImage(dataUrl);
-      const canvas = coverCanvas(img, img.naturalWidth, img.naturalHeight, PHOTO_W, PHOTO_H);
-      items[i] = { url: canvas.toDataURL("image/jpeg", 0.93), id: photoId++ };
+    const items: CropJob["items"] = [];
+    let failed = 0;
+    for (const file of chosen) { // one after another, so the order you picked is the order you crop
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error("read failed"));
+          reader.readAsDataURL(file);
+        });
+        items.push({ img: await loadImage(dataUrl) });
+      } catch { failed++; }
     }
-    stopCamera();
+    if (!items.length) { setMessage("Those files couldn't be opened as photos. Please try JPG or PNG images."); return; }
+    setMessage(failed ? `${failed} ${failed === 1 ? "file" : "files"} couldn't be opened and ${failed === 1 ? "was" : "were"} skipped.` : "");
     setPermissionIntro(false);
-    setPhotos(items);
+    setCrop(defaultCrop);
+    setCropJob({ items, index: 0, results: [] });
+  }
+
+  const cropItem = cropJob ? cropJob.items[cropJob.index] : null;
+  const cropBox = cropItem ? cropLayout(cropItem.img.naturalWidth, cropItem.img.naturalHeight, crop) : null;
+
+  function changeZoom(zoom: number) {
+    if (!cropItem) return;
+    setCrop((c) => normalizeCrop(cropItem.img.naturalWidth, cropItem.img.naturalHeight, { ...c, zoom: clamp(zoom, 1, CROP_MAX_ZOOM) }));
+  }
+  function onCropDown(e: React.PointerEvent<HTMLDivElement>) {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    cropDragRef.current = { x: e.clientX, y: e.clientY, cx: crop.cx, cy: crop.cy };
+  }
+  function onCropMove(e: React.PointerEvent<HTMLDivElement>) {
+    const drag = cropDragRef.current;
+    const frame = cropFrameRef.current;
+    if (!drag || !frame || !cropItem || !cropBox) return;
+    const r = frame.getBoundingClientRect();
+    const dx = ((e.clientX - drag.x) * PHOTO_W) / r.width; // pointer movement in frame units
+    const dy = ((e.clientY - drag.y) * PHOTO_H) / r.height;
+    setCrop((c) => normalizeCrop(cropItem.img.naturalWidth, cropItem.img.naturalHeight, { zoom: c.zoom, cx: drag.cx - dx / cropBox.dw, cy: drag.cy - dy / cropBox.dh }));
+  }
+  function onCropUp() { cropDragRef.current = null; }
+
+  function cancelCrop() { setCropJob(null); }
+
+  function applyCrop() {
+    if (!cropJob || !cropItem) return;
+    const results = [...cropJob.results, renderCrop(cropItem.img, crop)];
+    if (cropJob.index + 1 < cropJob.items.length) {
+      setCropJob({ ...cropJob, index: cropJob.index + 1, results });
+      setCrop(defaultCrop);
+      return;
+    }
+    const slots: Slot[] = emptySlots(photoCount);
+    results.forEach((url, i) => { slots[i] = { url, id: photoId++ }; });
+    stopCamera();
+    setPhotos(slots);
     setStripUrl(null);
     setReveal("print");
+    setCropJob(null);
     setStage("result");
   }
+
+  useEffect(() => {
+    if (!cropJob) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setCropJob(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cropJob]);
 
   /* ---------- result: render preview strip + filter thumbnails ---------- */
   const srcs = photos.map((p) => p?.url ?? null);
@@ -924,7 +989,13 @@ export default function PhotoboothApp() {
                     )}
                     {duoRole === "host" && duoCode && (
                       <>
-                        <p className="edit-help">Send your friend this link. The booth starts as soon as they join.</p>
+                        {qrUrl && (
+                          <div className="room-qr">
+                            <img src={qrUrl} alt={`QR code to join room ${duoCode}`} />
+                            <span>SCAN ON YOUR FRIEND'S PHONE</span>
+                          </div>
+                        )}
+                        <p className="edit-help">Or send them this link. The booth starts as soon as they join.</p>
                         <button className="primary-button full" onClick={copyInvite}><Copy size={15} /> {copied ? "LINK COPIED" : "COPY INVITE LINK"}</button>
                         {typeof navigator !== "undefined" && "share" in navigator && <button className="secondary-button full" onClick={shareInvite}>SHARE…</button>}
                       </>
@@ -1012,6 +1083,52 @@ export default function PhotoboothApp() {
                 <p>FLASHBACK needs camera access to take your pictures. Your photos stay right here in your browser — nothing gets uploaded.</p>
                 <button className="primary-button full" onClick={startCamera}>ALLOW CAMERA ACCESS <Camera size={15} /></button>
                 <button className="text-button" onClick={() => { setPermissionIntro(false); fileRef.current?.click(); }}>I'D RATHER UPLOAD PHOTOS</button>
+              </div>
+            </div>
+          )}
+
+          {cropJob && cropItem && cropBox && (
+            <div className="crop-backdrop" role="presentation">
+              <div className="crop-modal" role="dialog" aria-modal="true" aria-labelledby="crop-title">
+                <button className="modal-close" onClick={cancelCrop} aria-label="Cancel upload"><X size={18} /></button>
+                <p className="eyebrow">FRAME YOUR PHOTO</p>
+                <h2 id="crop-title">Crop it <em>your way.</em></h2>
+                <div className="crop-progress" aria-live="polite">
+                  <span>PHOTO {cropJob.index + 1} OF {cropJob.items.length}</span>
+                  <span className="crop-dots" aria-hidden="true">
+                    {cropJob.items.map((_, i) => <i key={i} className={i < cropJob.index ? "done" : i === cropJob.index ? "now" : ""} />)}
+                  </span>
+                </div>
+                <div
+                  ref={cropFrameRef}
+                  className="crop-frame"
+                  onPointerDown={onCropDown}
+                  onPointerMove={onCropMove}
+                  onPointerUp={onCropUp}
+                  onPointerCancel={onCropUp}
+                  aria-label="Crop area. Drag the photo to reposition it."
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    className="crop-img"
+                    src={cropItem.img.src}
+                    alt=""
+                    draggable={false}
+                    style={{ left: `${(cropBox.ox / PHOTO_W) * 100}%`, top: `${(cropBox.oy / PHOTO_H) * 100}%`, width: `${(cropBox.dw / PHOTO_W) * 100}%`, height: `${(cropBox.dh / PHOTO_H) * 100}%` }}
+                  />
+                  <span className="crop-guides" aria-hidden="true" />
+                </div>
+                <p className="crop-hint">DRAG TO MOVE · USE THE SLIDER TO ZOOM</p>
+                <div className="crop-zoom">
+                  <button type="button" onClick={() => changeZoom(crop.zoom - 0.25)} disabled={crop.zoom <= 1} aria-label="Zoom out"><Minus size={16} /></button>
+                  <input type="range" min={1} max={CROP_MAX_ZOOM} step={0.01} value={crop.zoom} onChange={(e) => changeZoom(Number(e.target.value))} aria-label="Zoom" />
+                  <button type="button" onClick={() => changeZoom(crop.zoom + 0.25)} disabled={crop.zoom >= CROP_MAX_ZOOM} aria-label="Zoom in"><Plus size={16} /></button>
+                  <button type="button" className="crop-reset" onClick={() => setCrop(defaultCrop)}><RotateCcw size={14} /> RESET CROP</button>
+                </div>
+                <button className="primary-button full crop-apply" onClick={applyCrop}>
+                  {cropJob.index + 1 < cropJob.items.length ? "APPLY CROP & NEXT" : "FINISH CROPPING"} <Check size={15} />
+                </button>
+                <button className="text-button crop-cancel" onClick={cancelCrop}>CANCEL UPLOAD</button>
               </div>
             </div>
           )}
@@ -1133,6 +1250,3 @@ export default function PhotoboothApp() {
     </main>
   );
 }
-<footer className="site-credit">
-  made with love, Ishika ♡
-</footer>
